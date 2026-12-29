@@ -1,0 +1,88 @@
+name: Build J.L Temp Mail APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    name: Build Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Unpack project zip (if present)
+        run: |
+          if [ -f "jl-temp-mail.zip" ]; then
+            echo "Found jl-temp-mail.zip — unpacking..."
+            mkdir -p /tmp/jl_unzip
+            unzip -o jl-temp-mail.zip -d /tmp/jl_unzip
+            if [ -f "/tmp/jl_unzip/pubspec.yaml" ]; then
+              cp -a /tmp/jl_unzip/. .
+            else
+              SUBDIR=$(find /tmp/jl_unzip -maxdepth 2 -name "pubspec.yaml" -exec dirname {} \; | head -n 1)
+              if [ -n "$SUBDIR" ]; then
+                cp -a "$SUBDIR"/. .
+              else
+                echo "Error: pubspec.yaml not found inside jl-temp-mail.zip"
+                exit 1
+              fi
+            fi
+            rm -rf /tmp/jl_unzip
+          fi
+
+      - name: Generate Android scaffold
+        run: |
+          if [ ! -d "android" ]; then
+            flutter create --platforms=android --org com.jltempmail --project-name jl_temp_mail /tmp/jl_scaffold
+            cp -r /tmp/jl_scaffold/android ./android
+            rm -rf /tmp/jl_scaffold
+          fi
+
+      - name: Configure Android manifest and app icon
+        run: python3 scripts/configure_android.py
+
+      - name: Install Flutter packages
+        run: flutter pub get
+
+      - name: Analyze Dart code
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run unit tests
+        run: flutter test
+
+      - name: Build release APK
+        env:
+          MAIL_API_BASE_URL: ${{ secrets.MAIL_API_BASE_URL }}
+          MAIL_API_KEY: ${{ secrets.MAIL_API_KEY }}
+          MAIL_API_KEY_HEADER: ${{ secrets.MAIL_API_KEY_HEADER }}
+          DEFAULT_FORWARD_EMAIL: ${{ secrets.DEFAULT_FORWARD_EMAIL }}
+        run: |
+          DEFINES=()
+          [ -n "$MAIL_API_BASE_URL" ] && DEFINES+=("--dart-define=MAIL_API_BASE_URL=$MAIL_API_BASE_URL")
+          [ -n "$MAIL_API_KEY" ] && DEFINES+=("--dart-define=MAIL_API_KEY=$MAIL_API_KEY")
+          [ -n "$MAIL_API_KEY_HEADER" ] && DEFINES+=("--dart-define=MAIL_API_KEY_HEADER=$MAIL_API_KEY_HEADER")
+          [ -n "$DEFAULT_FORWARD_EMAIL" ] && DEFINES+=("--dart-define=DEFAULT_FORWARD_EMAIL=$DEFAULT_FORWARD_EMAIL")
+          flutter build apk --release "${DEFINES[@]}"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: J.L-Temp-Mail-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
